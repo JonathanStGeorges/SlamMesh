@@ -1,4 +1,29 @@
-# SlamMesh — SLAM mesh mapper for iPhone 13 (no LiDAR)
+# SlamMesh — SLAM mesh mapper for iPhone (no LiDAR)
+
+## ▶ Web app — runs in Safari on your iPhone, no install
+
+**https://jonathanstgeorges.github.io/SlamMesh/**
+
+Open it in Safari, tap **Start camera**, allow camera and motion access, and sweep slowly round the subject.
+The first launch downloads the on-device depth model (~25–50 MB, cached afterwards).
+
+How the web version works (all on the phone, nothing uploaded):
+- **Depth**: Depth Anything V2 Small runs in the browser (WebGPU, falling back to WebAssembly).
+- **SLAM**: dense frame-to-model tracking. Each frame's relative depth is scale-and-shift-fitted against the
+  growing 3D model, then aligned by point-to-plane ICP. The gyroscope is used as a rotation prior and auto-calibrated
+  (axes and units) during the first frames.
+- **Mapping**: voxel-hashed colour TSDF fusion, with model ray casting and Surface Nets meshing, in a Web Worker.
+- **Export**: a zip with `mesh.ply`, `mesh.obj`, sharp keyframe photos, `poses.json` and a COLMAP model.
+
+Scale comes from the **Subject distance** setting on the start screen: set it roughly right and the units are about metres.
+
+Tests: `node tests/synthetic.test.mjs frames=70` runs the SLAM core against a synthetic scene with ground truth
+(per-frame unknown depth scale, drifting shift, warp bias, pixel noise, noisy gyro). It passes with about 8 mm
+median mesh error over a 138° orbit.
+
+---
+
+## Native iOS app (ARKit) — needs a Mac/PC once to install
 
 Two-stage scanner:
 

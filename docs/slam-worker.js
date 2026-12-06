@@ -80,7 +80,7 @@ function onFrame(m) {
       const unitOk = (g) => (g > 0.75 && g < 1.33) || (g > 0.75 * 57.2958 && g < 1.33 * 57.2958);
       if (best && meanErr < 1.5 && unitOk(bestGain)) {
         gyroMap = best; gyroGain = bestGain > 10 ? 57.2958 : 1;
-        post('gyro', { calibrated: true, meanErrDeg: meanErr });
+        post('gyro', { calibrated: true, meanErrDeg: meanErr, map: gyroMap, gain: gyroGain });
       }
       else { calib.shift(); }   // keep collecting
     }

@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 import { Camera, mat3 } from './slam-core.js';
+import { makeZip } from './zip.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -24,7 +25,7 @@ const S = {
   stream: null, crop: null, fullCam: null, fusionCam: null,
   pose: { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0], ok: false },
   fused: 0, tris: 0, photos: [], pendingPhotos: new Map(), lastPhotoPose: null, lastPhotoTime: 0,
-  frameId: 0, fpsTimes: [], gyroOK: false, mode3d: false, look: 0, lastStatus: '', meshCenter: new THREE.Vector3(0, 0, -0.6),
+  frameId: 0, fpsTimes: [], gyroOK: false, mode3d: false, look: 2, lastStatus: '', meshCenter: new THREE.Vector3(0, 0, -0.6),
 };
 window.__slam = S;   // for automated testing
 
@@ -54,7 +55,7 @@ $('dist').addEventListener('input', (e) => {
 });
 
 // ------------------------------------------------------------------ gyro
-const gyro = { R: mat3.identity(), last: 0, have: false };
+const gyro = { R: mat3.identity(), G: mat3.identity(), last: 0, have: false, map: null, gain: 1, snaps: new Map(), poseG: null };
 function onMotion(e) {
   const r = e.rotationRate;
   if (!r || r.alpha == null) return;
@@ -63,7 +64,9 @@ function onMotion(e) {
     const dt = Math.min(0.1, Math.max(0, (now - gyro.last) / 1000));
     const k = Math.PI / 180 * dt;
     // device axes: x right, y up, z out of the screen; beta = x, gamma = y, alpha = z (deg/s)
-    gyro.R = mat3.mul(gyro.R, mat3.exp(r.beta * k, r.gamma * k, r.alpha * k));
+    const dR = mat3.exp(r.beta * k, r.gamma * k, r.alpha * k);
+    gyro.R = mat3.mul(gyro.R, dR);
+    gyro.G = mat3.orthonormalize(mat3.mul(gyro.G, dR));   // cumulative, for display smoothing
     gyro.have = true;
   }
   gyro.last = now;
@@ -215,7 +218,7 @@ function onWorker(m) {
   if (m.type === 'pose') {
     S.workerBusy = false;
     S.fused = m.fused;
-    if (m.R) S.pose = { R: m.R, t: m.t, ok: m.ok };
+    if (m.R) { S.pose = { R: m.R, t: m.t, ok: m.ok }; gyro.poseG = gyro.snaps.get(m.frameId) || null; }
     $('sFused').textContent = m.fused;
     if (m.ok) setChip(S.scanning ? 'Tracking — keep moving slowly' : 'Paused', S.scanning ? 'ok' : '');
     else if (m.status && m.status !== 'reset') setChip(m.status.startsWith('lost') ? 'Lost tracking — point back at the scanned area' : m.status, 'warn');
@@ -227,7 +230,7 @@ function onWorker(m) {
   } else if (m.type === 'mesh') {
     updateMesh(m);
   } else if (m.type === 'gyro') {
-    S.gyroOK = true; $('sGyroState').textContent = 'on'; toast('Gyro locked in: tracking is now steadier.');
+    S.gyroOK = true; gyro.map = m.map; gyro.gain = m.gain; $('sGyroState').textContent = 'on'; toast('Gyro locked in: tracking is now steadier.');
   } else if (m.type === 'export') {
     buildExport(m);
   } else if (m.type === 'error') {
@@ -244,6 +247,7 @@ async function pump() {
     $('hold').style.display = 'none';
     const frame = grabFrame();
     const id = ++S.frameId;
+    gyro.snaps.set(id, Float64Array.from(gyro.G)); if (gyro.snaps.size > 50) gyro.snaps.delete(gyro.snaps.keys().next().value);
     const photo = maybeGrabPhoto(id);
     let depth;
     try { depth = await runDepth(frame); }
@@ -306,8 +310,8 @@ const looks = [
   new THREE.MeshNormalMaterial({ side: THREE.DoubleSide }),
   new THREE.MeshLambertMaterial({ color: 0x2ee6d6, side: THREE.DoubleSide, transparent: true, opacity: 0.55 }),
 ];
-const lookNames = ['Colour', 'Shape', 'Overlay'];
-const meshObj = new THREE.Mesh(geom, looks[0]);
+const lookNames = ['Colour', 'Shape', 'Scan overlay'];
+const meshObj = new THREE.Mesh(geom, looks[2]);
 meshObj.frustumCulled = false;
 scene.add(meshObj);
 // camera marker for the 3D view
@@ -321,6 +325,14 @@ const camMarker = new THREE.Group();
   camMarker.matrixAutoUpdate = false; camMarker.visible = false; scene.add(camMarker);
 }
 
+/** Pose rotation advanced by the gyro since that pose's frame was captured (smooth AR overlay). */
+function displayR() {
+  if (!gyro.map || !gyro.poseG) return S.pose.R;
+  const w = mat3.log(mat3.mul(mat3.transpose(gyro.poseG), gyro.G));
+  const M = gyro.map, g = gyro.gain;
+  const v = [0, 1, 2].map((i) => (M[i * 3] * w[0] + M[i * 3 + 1] * w[1] + M[i * 3 + 2] * w[2]) * g);
+  return mat3.mul(Float64Array.from(S.pose.R), mat3.exp(v[0], v[1], v[2]));
+}
 function poseMatrix(R, t) {
   const m = new THREE.Matrix4();
   m.set(R[0], R[1], R[2], t[0], R[3], R[4], R[5], t[1], R[6], R[7], R[8], t[2], 0, 0, 0, 1);
@@ -351,7 +363,7 @@ function render() {
     arCam.fov = 2 * Math.atan(c.h / 2 / c.fy) * 180 / Math.PI;
     arCam.updateProjectionMatrix();
   }
-  const M = poseMatrix(S.pose.R, S.pose.t);
+  const M = poseMatrix(displayR(), S.pose.t);
   if (S.mode3d) {
     camMarker.matrix.copy(M); camMarker.visible = true;
     controls.update();
@@ -403,28 +415,31 @@ function colmapFiles(photos) {
 }
 
 let exportFiles = null;
+let exportT0 = 0;
 async function buildExport(m) {
   const mesh = m.mesh, stamp = new Date();
   const name = `SlamMesh-${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, '0')}${String(stamp.getDate()).padStart(2, '0')}-${String(stamp.getHours()).padStart(2, '0')}${String(stamp.getMinutes()).padStart(2, '0')}`;
-  const ply = plyBlob(mesh), obj = new Blob([objText(mesh)], { type: 'text/plain' });
-  await Promise.all(S.photos.map((p) => p.ready));
+  const T = [performance.now() - exportT0];
+  const ply = plyBlob(mesh); T.push(performance.now() - exportT0);
+  const obj = new Blob([objText(mesh)], { type: 'text/plain' }); T.push(performance.now() - exportT0);
+  await Promise.all(S.photos.map((p) => p.ready)); T.push(performance.now() - exportT0);
   const photos = S.photos.filter((p) => p.blob);
   $('exportInfo').textContent = `${(mesh.idx.length / 3).toLocaleString()} triangles, ${photos.length} photos. Packing…`;
-  const zip = new JSZip();
-  zip.file('mesh.ply', ply); zip.file('mesh.obj', obj);
+  const entries = [{ name: 'mesh.ply', data: ply }, { name: 'mesh.obj', data: obj }];
   const poses = photos.map((p, i) => ({
     file: `images/IMG_${String(i).padStart(4, '0')}.jpg`, width: p.w, height: p.h, fx: p.cam.fx, fy: p.cam.fy, cx: p.cam.cx, cy: p.cam.cy,
     cameraToWorld: [p.R[0], p.R[3], p.R[6], 0, p.R[1], p.R[4], p.R[7], 0, p.R[2], p.R[5], p.R[8], 0, p.t[0], p.t[1], p.t[2], 1],
   }));
-  zip.file('poses.json', JSON.stringify(poses, null, 1));
-  photos.forEach((p, i) => zip.file(`images/IMG_${String(i).padStart(4, '0')}.jpg`, p.blob));
+  entries.push({ name: 'poses.json', data: JSON.stringify(poses, null, 1) });
+  photos.forEach((p, i) => entries.push({ name: `images/IMG_${String(i).padStart(4, '0')}.jpg`, data: p.blob }));
   const cm = colmapFiles(photos);
-  zip.file('colmap/sparse/0/cameras.txt', cm.cams); zip.file('colmap/sparse/0/images.txt', cm.imgs); zip.file('colmap/sparse/0/points3D.txt', '');
-  zip.file('README.txt', 'SlamMesh scan\n\nmesh.ply / mesh.obj  live fused mesh (vertex colours). Units are approximately metres: scale comes from the subject distance you set.\n' +
+  entries.push({ name: 'colmap/sparse/0/cameras.txt', data: cm.cams }, { name: 'colmap/sparse/0/images.txt', data: cm.imgs }, { name: 'colmap/sparse/0/points3D.txt', data: '' });
+  entries.push({ name: 'README.txt', data: 'SlamMesh scan\n\nmesh.ply / mesh.obj  live fused mesh (vertex colours). Units are approximately metres: scale comes from the subject distance you set.\n' +
     'images/ + poses.json  sharp keyframes with camera poses (camera-to-world, column-major, +x right +y up looking down -z).\n' +
     'colmap/sparse/0/     the same poses as a COLMAP text model (PINHOLE), for COLMAP MVS, nerfstudio or Gaussian splatting.\n' +
-    'For a full-detail textured model on a Mac: swift refine.swift <this folder> full  (see the SlamMesh repo).\n');
-  const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+    'For a full-detail textured model on a Mac: swift refine.swift <this folder> full  (see the SlamMesh repo, Mac/refine.swift).\n' });
+  const blob = await makeZip(entries);
+  T.push(performance.now() - exportT0); window.__exportMs = T.map(Math.round).join(',');
   exportFiles = {
     zip: new File([blob], name + '.zip', { type: 'application/zip' }),
     obj: new File([obj], name + '.obj', { type: 'text/plain' }),
@@ -458,7 +473,7 @@ $('rec').onclick = () => setScanning(!S.scanning);
 $('btnReset').onclick = () => {
   setScanning(false);
   S.worker.postMessage({ type: 'reset' });
-  S.photos = []; S.pendingPhotos.clear(); S.lastPhotoPose = null; S.gyroOK = false;
+  S.photos = []; S.pendingPhotos.clear(); S.lastPhotoPose = null; S.gyroOK = false; gyro.map = null; gyro.poseG = null;
   S.pose = { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0], ok: false };
   $('sPhotos').textContent = 0; $('sGyroState').textContent = gyro.have ? 'calibrating' : 'off';
   toast('Scan cleared');
@@ -481,6 +496,7 @@ $('btnExport').onclick = () => {
   for (const id of ['btnZip', 'btnObj', 'btnPly']) $(id).disabled = true;
   $('exportInfo').textContent = 'Building mesh…';
   $('exportSheet').classList.add('open');
+  exportT0 = performance.now();
   S.worker.postMessage({ type: 'export' });
 };
 
