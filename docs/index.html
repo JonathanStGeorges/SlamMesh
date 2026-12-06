@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#07090c">
+<title>SlamMesh</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<script type="importmap">{ "imports": { "three": "./vendor/three/three.module.js" } }</script>
+<style>
+/* VOICE instrument panel: calm, precise. IDEA a surveyor's scanner viewfinder. PICTURE the live camera with the mesh
+   growing over it. COLOUR near-black, cyan scan accent, amber warnings. TYPE system UI, tabular numbers. */
+:root { --bg:#07090c; --panel:rgba(14,18,24,.78); --ink:#eef3f7; --dim:#8b98a5; --line:rgba(255,255,255,.1);
+  --acc:#2ee6d6; --warn:#ffb547; --bad:#ff5d5d; --ok:#5df08a; color-scheme: dark; }
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; background: var(--bg); color: var(--ink); overflow: hidden;
+  font: 15px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-user-select: none; user-select: none; }
+button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+.num { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* viewport: exact 3:4 camera crop, centred */
+#stage { position: fixed; inset: 0; display: grid; place-items: center; background: #000; }
+#view { position: relative; width: min(100vw, 75vh); aspect-ratio: 3 / 4; overflow: hidden; background: #000; }
+#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+#gl { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.mode3d #video { opacity: 0; }
+
+/* HUD */
+#hud { position: fixed; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top) + 8px) 12px 0; pointer-events: none; }
+#chip { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 999px; background: var(--panel);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); font-weight: 600; font-size: 14px; max-width: 100%; }
+#dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
+#dot.ok { background: var(--ok); box-shadow: 0 0 10px var(--ok); } #dot.warn { background: var(--warn); } #dot.bad { background: var(--bad); }
+#chipText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#stats { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+.stat { padding: 5px 9px; border-radius: 10px; background: var(--panel); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); font-size: 12px; color: var(--dim); }
+.stat b { color: var(--ink); font-weight: 650; margin-right: 3px; }
+
+/* controls */
+#bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 14px calc(env(safe-area-inset-bottom) + 14px);
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px;
+  background: linear-gradient(to top, rgba(7,9,12,.92) 55%, rgba(7,9,12,0)); }
+.side { display: flex; gap: 10px; } .side.r { justify-content: flex-end; }
+.round { width: 50px; height: 50px; border-radius: 50%; background: var(--panel); border: 1px solid var(--line); display: grid; place-items: center; }
+.round svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.round:disabled { opacity: .35; }
+#rec { width: 76px; height: 76px; border-radius: 50%; border: 4px solid var(--ink); display: grid; place-items: center; }
+#rec i { width: 56px; height: 56px; border-radius: 50%; background: var(--acc); transition: all .2s; }
+#rec.on i { width: 28px; height: 28px; border-radius: 7px; background: var(--warn); }
+.round.active { background: var(--acc); color: #04201d; }
+
+/* sheets */
+.sheet { position: fixed; inset: 0; display: none; align-items: flex-end; justify-content: center; background: rgba(0,0,0,.55); z-index: 10; }
+.sheet.open { display: flex; }
+.card { width: min(560px, 100%); max-height: 92vh; overflow: auto; background: #0e1318; border-top: 1px solid var(--line);
+  border-radius: 22px 22px 0 0; padding: 22px 20px calc(env(safe-area-inset-bottom) + 20px); }
+.card h2 { font-size: 22px; line-height: 1.15; margin-bottom: 6px; }
+.card p { color: var(--dim); margin-bottom: 14px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.row label { font-weight: 600; } .row small { display: block; color: var(--dim); font-weight: 400; font-size: 13px; }
+.seg { display: inline-flex; background: #1a222b; border-radius: 10px; padding: 3px; flex: none; }
+.seg button { padding: 7px 11px; border-radius: 8px; font-size: 14px; color: var(--dim); min-height: 36px; }
+.seg button.on { background: var(--ink); color: #0b0f13; font-weight: 650; }
+input[type=range] { width: 150px; accent-color: var(--acc); }
+.big { width: 100%; min-height: 52px; border-radius: 14px; background: var(--acc); color: #04201d; font-weight: 700; font-size: 17px; margin-top: 14px; }
+.big.alt { background: #1a222b; color: var(--ink); }
+.big:disabled { opacity: .5; }
+#progress { height: 6px; border-radius: 3px; background: #1a222b; overflow: hidden; margin-top: 14px; display: none; }
+#progress i { display: block; height: 100%; width: 0; background: var(--acc); transition: width .2s; }
+#loadText { margin-top: 8px; color: var(--dim); font-size: 13px; min-height: 1.4em; }
+.tips { margin: 6px 0 4px 18px; color: var(--dim); font-size: 14px; } .tips li { margin: 3px 0; }
+#hold { position: fixed; inset: 0; display: none; place-items: center; background: rgba(0,0,0,.85); z-index: 20; text-align: center; padding: 30px; font-weight: 600; }
+#toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 112px); transform: translateX(-50%); padding: 9px 14px;
+  border-radius: 12px; background: var(--panel); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); font-size: 14px; opacity: 0; transition: opacity .3s; pointer-events: none; max-width: 90vw; text-align: center; }
+#toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="view"><video id="video" playsinline muted autoplay></video><canvas id="gl"></canvas></div></div>
+
+<div id="hud">
+  <div id="chip"><span id="dot"></span><span id="chipText">Not started</span></div>
+  <div id="stats">
+    <span class="stat num"><b id="sFused">0</b>frames</span>
+    <span class="stat num"><b id="sTris">0</b>triangles</span>
+    <span class="stat num"><b id="sPhotos">0</b>photos</span>
+    <span class="stat num"><b id="sFps">–</b>fps</span>
+    <span class="stat"><b id="sBackend">–</b></span>
+    <span class="stat"><b id="sGyro">gyro</b><span id="sGyroState">–</span></span>
+  </div>
+</div>
+
+<div id="bar">
+  <div class="side">
+    <button class="round" id="btnReset" aria-label="Reset scan" disabled><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+    <button class="round" id="btnView" aria-label="Toggle 3D view" disabled><svg viewBox="0 0 24 24"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 22V12M21 7l-9 5-9-5"/></svg></button>
+  </div>
+  <button id="rec" aria-label="Start or pause scanning" disabled><i></i></button>
+  <div class="side r">
+    <button class="round" id="btnLook" aria-label="Mesh look" disabled><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg></button>
+    <button class="round" id="btnExport" aria-label="Export" disabled><svg viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg></button>
+  </div>
+</div>
+
+<!-- start sheet -->
+<div class="sheet open" id="startSheet"><div class="card">
+  <h2>SlamMesh</h2>
+  <p>Camera SLAM mesh mapper. Your phone tracks itself from the camera and gyro, an on-device AI estimates depth, and every view is fused into one 3D mesh. Sharp photos are saved along the way for a full-detail rebuild.</p>
+  <div class="row"><label>Detail<small>Finer = smaller voxels, slower</small></label>
+    <div class="seg" id="segDetail"><button data-v="fast">Fast</button><button data-v="balanced" class="on">Balanced</button><button data-v="fine">Fine</button></div></div>
+  <div class="row"><label>Subject distance<small id="distLabel">About 60 cm (sets the scale)</small></label>
+    <input type="range" id="dist" min="20" max="250" step="5" value="60"></div>
+  <div class="row"><label>Save photos<small>For full-detail photogrammetry later</small></label>
+    <div class="seg" id="segPhotos"><button data-v="1" class="on">On</button><button data-v="0">Off</button></div></div>
+  <ul class="tips">
+    <li>Hold the phone upright, about arm's length from the subject.</li>
+    <li>Move slowly and smoothly, sideways more than turning on the spot.</li>
+    <li>Textured, well-lit things work best. Avoid glass, mirrors and blank walls.</li>
+  </ul>
+  <button class="big" id="btnStart">Start camera</button>
+  <div id="progress"><i></i></div>
+  <div id="loadText"></div>
+</div></div>
+
+<!-- export sheet -->
+<div class="sheet" id="exportSheet"><div class="card">
+  <h2>Export scan</h2>
+  <p id="exportInfo">Preparing…</p>
+  <button class="big" id="btnZip" disabled>Share full scan (.zip)</button>
+  <button class="big alt" id="btnObj" disabled>Share mesh only (.obj)</button>
+  <button class="big alt" id="btnPly" disabled>Share mesh only (.ply)</button>
+  <button class="big alt" id="btnCloseExport">Close</button>
+</div></div>
+
+<div id="hold">Hold your phone upright (portrait) to scan.</div>
+<div id="toast"></div>
+
+<script src="vendor/jszip.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

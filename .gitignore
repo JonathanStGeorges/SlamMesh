@@ -1,0 +1,6 @@
+build/
+*.xcodeproj
+Generated/
+Payload/
+*.ipa
+docs/vendor/transformers.min.js

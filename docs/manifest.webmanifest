@@ -1,0 +1,2 @@
+{ "name": "SlamMesh", "short_name": "SlamMesh", "start_url": "./", "display": "standalone", "orientation": "portrait",
+  "background_color": "#07090c", "theme_color": "#07090c", "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }] }
